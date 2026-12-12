@@ -1,0 +1,51 @@
+{
+  "kNN": {
+    "method": "kNN",
+    "val_macro_f1": 0.5086,
+    "test_macro_f1": 0.5061,
+    "selected": "{'pca': 64, 'k': 15, 'weights': 'distance'}",
+    "grid_size": 30
+  },
+  "decision tree": {
+    "method": "decision tree",
+    "val_macro_f1": 0.5078,
+    "test_macro_f1": 0.5017,
+    "selected": "{'max_depth': 20, 'class_weight': None}",
+    "grid_size": 6
+  },
+  "RF": {
+    "method": "RF",
+    "val_macro_f1": 0.6639,
+    "test_macro_f1": 0.6634,
+    "selected": "{'min_samples_leaf': 3, 'class_weight': 'balanced_subsample'}",
+    "grid_size": 8
+  },
+  "GB": {
+    "method": "GB",
+    "val_macro_f1": 0.6992,
+    "test_macro_f1": 0.7063,
+    "selected": "{'learning_rate': 0.05, 'class_weight': None}",
+    "grid_size": 4
+  },
+  "LR": {
+    "method": "LR",
+    "val_macro_f1": 0.7157,
+    "test_macro_f1": 0.7179,
+    "selected": "{'features': '100k_bi', 'C': 30.0}",
+    "grid_size": 6
+  },
+  "MLP": {
+    "method": "MLP",
+    "val_macro_f1": 0.71,
+    "test_macro_f1": 0.6976,
+    "selected": "{'hidden': [128, 64], 'dropout': 0.0, 'lr': 0.0003, 'class_weight': False, 'epochs': 14}",
+    "grid_size": 6
+  },
+  "SVM": {
+    "method": "SVM",
+    "val_macro_f1": 0.7344,
+    "test_macro_f1": 0.7388,
+    "selected": "{'features': '100k_bi', 'C': 0.3, 'class_weight': 'balanced'}",
+    "grid_size": 12
+  }
+}

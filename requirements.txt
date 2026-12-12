@@ -1,0 +1,10 @@
+# Versions printed by the Kaggle run of notebooks/241401006_final_report.ipynb
+scikit-learn==1.6.1
+pandas==2.3.3
+numpy==2.1.3
+torch==2.11.0
+# Versions not printed by the notebook (Kaggle defaults were used)
+matplotlib
+sentence-transformers
+transformers
+jupyter

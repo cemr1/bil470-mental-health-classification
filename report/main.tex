@@ -1,0 +1,726 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{cite}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+
+% Official validation/test macro-F1: U10 part_b_form.json.
+% Accuracy, ROC-AUC, recalls, confusion, CIs: final_assets.py / mlp_assets.py.
+\input{numbers.tex}
+\newcommand{\TBD}[1]{\textcolor{red}{[#1]}}
+% Fallbacks: shown in red only if numbers.tex comes from an older notebook run
+\providecommand{\leakN}{\TBD{rerun}}
+\providecommand{\leakTotal}{\TBD{rerun}}
+\providecommand{\leakPct}{\TBD{rerun}}
+\providecommand{\leakRaw}{\TBD{rerun}}
+\providecommand{\leakClean}{\TBD{rerun}}
+\providecommand{\embVal}{\TBD{rerun}}
+\providecommand{\valTestGap}{\TBD{rerun}}
+\providecommand{\lrSelC}{\TBD{rerun}}
+\providecommand{\svmSelC}{\TBD{rerun}}
+\providecommand{\lrFLa}{\TBD{rerun}}
+\providecommand{\lrFLaset}{\TBD{rerun}}
+\providecommand{\lrFLb}{\TBD{rerun}}
+\providecommand{\lrFLbset}{\TBD{rerun}}
+\providecommand{\svmFLa}{\TBD{rerun}}
+\providecommand{\svmFLaset}{\TBD{rerun}}
+\providecommand{\svmFLb}{\TBD{rerun}}
+\providecommand{\svmFLbset}{\TBD{rerun}}
+\providecommand{\mlpGa}{\TBD{rerun}}
+\providecommand{\mlpGb}{\TBD{rerun}}
+\providecommand{\mlpGc}{\TBD{rerun}}
+\providecommand{\mlpGd}{\TBD{rerun}}
+\providecommand{\mlpGe}{\TBD{rerun}}
+\providecommand{\mlpGf}{\TBD{rerun}}
+\providecommand{\rfUnwVal}{\TBD{rerun}}
+\providecommand{\mbSvmGap}{\TBD{rerun}}
+
+\begin{document}
+
+\title{Classifying Mental-Health Status from Short Text Statements:\\
+A Leakage-Free Comparison of Classical, Neural and Transformer Models}
+
+\author{\IEEEauthorblockN{Cemre \.{I}dil Mutlu}
+\IEEEauthorblockA{\textit{Department of Artificial Intelligence Engineering}\\
+\textit{TOBB University of Economics and Technology}\\
+Ankara, T\"urkiye\\
+Student ID: 241401006}}
+
+\maketitle
+
+\begin{abstract}
+We classify English text statements into seven mental-health status labels
+(Normal, Depression, Suicidal, Anxiety, Bipolar, Stress, Personality disorder)
+using the public Kaggle \emph{Sentiment Analysis for Mental Health} collection.
+In the raw data \leakPct\% of the test statements also occurred in the training
+set; we therefore remove missing, duplicated and label-conflicting statements
+and work with 51{,}055 unique texts. All methods share one stratified 70/10/20
+split, fit their features on the training rows only, are tuned once on the
+validation set by macro-F1, and are evaluated on the test set only with the
+selected setting. Among classical models, a class-balanced linear SVM on
+100k uni- and bigram TF-IDF features is best (test macro-F1 \svmTest), ahead of
+logistic regression (\lrTest), gradient boosting (\gbTest) and an MLP
+(\mlpTest); lifting the 1{,}000-feature limit helped more than changing the
+model family. Frozen sentence embeddings did not beat TF-IDF on validation.
+Fine-tuning MentalBERT reaches \mbTest{} test macro-F1, \mbSvmGap{} above the SVM,
+and raises the recall of every class, most for Stress and Personality
+disorder, at roughly 1{,}000 times the training cost.
+\end{abstract}
+
+\begin{IEEEkeywords}
+mental health, text classification, TF-IDF, linear SVM, MentalBERT,
+fine-tuning, data leakage
+\end{IEEEkeywords}
+
+% ===========================================================================
+\section{Introduction}
+People increasingly describe their emotional state in online posts, and
+automatic screening of such text has been studied as a way to direct
+attention to users who may need help~\cite{guntuku2017,chancellor2020}. We
+address a supervised version of this problem: given a single English
+statement, predict one of seven status labels. The task is hard for three
+reasons. The classes are strongly imbalanced (the largest is 18 times the
+smallest), several labels share vocabulary (Depression and Suicidal, Stress
+and Anxiety), and the labels come from the communities the texts were
+collected from, not from clinicians.
+
+The work was carried out over the semester on one dataset; this report
+consolidates it under a single protocol. Its contributions are:
+(i)~a cleaning pipeline that removes cross-split duplicates, with a
+measurement of how much they inflated earlier results;
+(ii)~a comparison of seven classical methods, an MLP, frozen sentence
+embeddings and a fine-tuned domain-specific transformer on the same split and
+metric, with every setting selected on the validation set;
+(iii)~a per-class error analysis, including the trade-off between macro-F1
+and minority-class recall under class weighting.
+The system is a course prototype and is not a diagnostic tool.
+
+% ===========================================================================
+\section{Related Work}
+Early work on mental-health signals in social media used lexical features
+and linear classifiers; the CLPsych 2015 shared task~\cite{coppersmith2015}
+and the reviews of Guntuku \emph{et al.}~\cite{guntuku2017} and Chancellor and
+De Choudhury~\cite{chancellor2020} summarise this line and point to the weak
+construct validity of community-derived labels. Harrigian
+\emph{et al.}~\cite{harrigian2020} show that such models often fail to
+generalise across datasets. For bag-of-words text, TF-IDF
+weighting~\cite{salton1988} with linear SVMs~\cite{cortes1995} or logistic
+regression is a strong baseline, and complement naive Bayes~\cite{rennie2003}
+targets imbalanced text classes. Random forests~\cite{breiman2001} and
+gradient boosting~\cite{friedman2001}, in particular histogram-based
+implementations~\cite{ke2017}, are competitive on dense features. Pretrained
+transformers~\cite{devlin2019} and distilled variants~\cite{sanh2019} set the
+state of the art on most text tasks, and MentalBERT~\cite{ji2022} continues
+BERT pretraining on mental-health subreddits. A cheaper alternative to
+fine-tuning is to encode each text once with a sentence encoder such as
+Sentence-BERT~\cite{reimers2019} and fit a linear classifier on the frozen
+vectors; small distilled encoders such as MiniLM~\cite{wang2020} make this
+feasible on a CPU. Kaufman \emph{et al.}~\cite{kaufman2012} describe leakage
+as a common cause of over-optimistic results; the duplicate texts we found
+are an instance of it.
+
+% ===========================================================================
+\section{Data}
+\subsection{Source and cleaning}
+The dataset is \texttt{Combined Data.csv} from Kaggle~\cite{sarkar2023},
+released under the Open Database License (ODbL) v1.0 for the database and
+the Database Contents License (DbCL) v1.0 for its contents: 53{,}043 English statements with one of seven
+labels. The publisher merged it from nine public Kaggle collections
+(Table~\ref{tab:sources}). The released file has no source column, but it
+stores the sources as contiguous blocks of rows. We located the block
+boundaries from the changes of label along the file and matched each block to
+its source by its labels and size: for the two sources whose pages show a row
+count (3{,}725 and 6{,}982 rows) the block sizes match exactly, and the
+per-source sizes add up to the 53{,}043 rows. Before any split we drop the
+362 rows without text (350 of them in one source), remove all copies of the 18
+statements that occur with two different labels (49 rows), and keep one copy
+of every remaining duplicate (1{,}577 rows removed). Almost all duplicates
+repeat a text of the same source, 1{,}170 of them in Reddit Mental Health
+Data; only 5 repeat a text from another source. This leaves 51{,}055 unique
+statements.
+
+\begin{table}[t]
+\centering
+\caption{The nine source datasets: their block of rows in the released file,
+the labels it carries there and the rows left after cleaning
+(\texttt{source\_blocks.py}). Nor = Normal, Anx = Anxiety, Dep = Depression,
+Sui = Suicidal, Str = Stress, Bip = Bipolar, PD = Personality disorder;
+$^{*}$Dep, Anx, Bip, Str, PD.}
+\label{tab:sources}
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{llrrr}
+\toprule
+Source dataset & Labels & Rows & Missing & Clean \\
+\midrule
+Students anx.\ \& depr. & Nor, Anx & 6{,}982 & 10 & 6{,}895 \\
+Suicidal mental health & Dep, Sui & 20{,}364 & 0 & 20{,}329 \\
+Human stress prediction & Str, Nor & 2{,}838 & 0 & 2{,}817 \\
+3k conversations & Nor & 3{,}725 & 0 & 3{,}509 \\
+Anxiety in mental health & Anx & 1{,}967 & 0 & 1{,}966 \\
+Suicidal tweet detection & Nor, Sui & 1{,}787 & 2 & 1{,}776 \\
+Depression Reddit cleaned & Nor, Dep & 7{,}731 & 0 & 7{,}648 \\
+Mental health (bipolar) & Bip & 1{,}692 & 0 & 1{,}692 \\
+Reddit mental health & 5 labels$^{*}$ & 5{,}957 & 350 & 4{,}423 \\
+\midrule
+Total & & 53{,}043 & 362 & 51{,}055 \\
+\bottomrule
+\end{tabular}
+\end{table}
+ The median statement has 61 words (interquartile range
+15--147, maximum 6{,}300); 29\% are longer than 128 words and 12\% longer than
+256 words, which matters for the transformer models below.
+
+\subsection{Class distribution and split}
+Table~\ref{tab:data} gives the class sizes. One stratified 70/10/20 split with
+seed 470 (35{,}738 / 5{,}106 / 10{,}211 statements) is shared by every method.
+Three choices differ from the proposal: the split is 70/10/20 instead of
+80/10/10 (the weekly assignments used it from U3 on; the test set holds 179
+Personality-disorder statements); the TF-IDF vocabulary is chosen on validation instead of fixed at about
+50{,}000 features; and naive Bayes, planned as a reference, was not run.
+
+\begin{table}[t]
+\centering
+\caption{Classes after cleaning (51{,}055 statements).}
+\label{tab:data}
+\begin{tabular}{lrr}
+\toprule
+Class & Count & Share (\%) \\
+\midrule
+Normal & 16{,}037 & 31.4 \\
+Depression & 15{,}078 & 29.5 \\
+Suicidal & 10{,}634 & 20.8 \\
+Anxiety & 3{,}617 & 7.1 \\
+Bipolar & 2{,}501 & 4.9 \\
+Stress & 2{,}293 & 4.5 \\
+Personality disorder & 895 & 1.8 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Leakage in the raw data}
+In the raw split used in the weekly assignments U3--U6, \leakN{} of the \leakTotal{}
+test statements (\leakPct\%) also appeared in the training set. After cleaning this
+number is zero by construction; Section~\ref{sec:leak} quantifies the effect.
+
+% ===========================================================================
+\section{Methods}
+\subsection{Features}
+kNN, the tree models and the MLP use sublinear TF-IDF over the 1{,}000 most
+frequent unigrams, which keeps dense-input models tractable. For the linear
+SVM and logistic regression the vocabulary is a hyperparameter chosen on
+validation between these 1{,}000 unigrams and up to 100{,}000 uni- and bigrams
+with minimum document frequency 2. Every vectoriser is fitted on the training
+rows only.
+
+\subsection{Classical models and MLP}
+We compare $k$-nearest neighbours on a PCA projection, a decision tree, a
+random forest~\cite{breiman2001}, histogram gradient boosting~\cite{friedman2001,ke2017},
+multinomial logistic regression and a linear SVM~\cite{cortes1995}, all from
+scikit-learn~\cite{pedregosa2011}. The MLP, implemented in
+PyTorch~\cite{paszke2019}, has two ReLU hidden layers, optional
+dropout~\cite{srivastava2014} and a seven-way softmax output, and is trained
+with Adam~\cite{kingma2015} and cross-entropy (batch 128, at most 30 epochs,
+early stopping on validation macro-F1 with patience 5). Table~\ref{tab:grid}
+lists the search spaces.
+
+\begin{table}[t]
+\centering
+\caption{Search spaces. Each method is tuned once on the clean validation
+set; the number of settings is given in parentheses.}
+\label{tab:grid}
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{p{0.22\columnwidth}p{0.72\columnwidth}}
+\toprule
+Method & Grid \\
+\midrule
+kNN (30) & PCA $\in\{32,64,128\}$, $k\in\{5,15,31,51,131\}$, weights
+$\in\{$uniform, distance$\}$ \\
+Decision tree (6) & entropy, depth $\in\{10,20,40\}$, class weight
+$\in\{$none, balanced$\}$ \\
+Random forest (8) & 200 trees, min.\ leaf $\in\{1,3,5,10\}$, class weight
+$\in\{$none, balanced$\}$ \\
+Hist.\ GB (4) & $\le$400 iterations with early stopping, learning rate
+$\in\{0.05,0.1,0.2\}$; 0.1 with balanced weights \\
+Linear SVM (12) & features $\in\{$1k uni, 100k 1--2-gram$\}$,
+$C\in\{0.1,0.3,1\}$, class weight $\in\{$none, balanced$\}$ \\
+Logistic reg.\ (6) & features $\in\{$1k uni, 100k 1--2-gram$\}$,
+$C\in\{1,10,30\}$ \\
+MLP (6) & hidden $\in\{[128,64],[256,128]\}$, dropout $\in\{0,0.3\}$,
+lr $\in\{3{\cdot}10^{-4},10^{-3}\}$, class weight $\in\{$no, yes$\}$ \\
+Embed.\ + LR (1) & $C=10$ (not searched) \\
+MentalBERT & class weight $\in\{$no, yes$\}$, epoch by early stopping ($\le$4) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Frozen sentence embeddings}
+Each statement is encoded once with the pretrained
+\texttt{paraphrase-multilingual-MiniLM-L12-v2} encoder~\cite{reimers2020,wang2020}
+(118M parameters, 384-dimensional $\ell_2$-normalised output, inputs truncated
+to 128 tokens, batch 64). The encoder is frozen and a logistic regression
+($C=10$, L-BFGS, at most 2{,}000 iterations) is trained on the vectors.
+Encoding and training took 222\,s on a CPU.
+
+\subsection{Fine-tuned MentalBERT}
+\texttt{mental-bert-base-uncased}~\cite{ji2022}, a BERT-base
+encoder~\cite{devlin2019} further pretrained on mental-health subreddits, is
+fine-tuned end to end with a linear seven-way head. Inputs are truncated to
+256 tokens; we use batch size 32, AdamW with learning rate $2\cdot10^{-5}$
+and weight decay 0.01, 6\% linear warm-up followed by linear decay, mixed
+precision (fp16), gradient clipping at norm 1.0 and at most four epochs, with
+early stopping when validation macro-F1 does not improve for one epoch. The
+use of class weights in the loss is selected on validation: the unweighted
+run peaked after epoch 2 (0.813) and the weighted run after epoch 4 (0.811),
+so the unweighted model was selected and evaluated once on test. The selected
+run took 1{,}278\,s and the weighted run 1{,}703\,s on a Kaggle T4 GPU.
+
+% ===========================================================================
+\section{Experimental Protocol}
+Every method follows the same procedure: (1) fit on the 70\% training split,
+(2) select the setting with the highest validation macro-F1, (3) evaluate this
+single setting once on the test split. No setting was changed after the test
+set was opened. Macro-F1 is the primary metric because it weights the seven
+classes equally; we also report accuracy, one-vs-rest macro ROC-AUC and the
+recall of the Suicidal class, the error the project proposal considered most
+costly. Because only one split and seed are used, we give a 95\% bootstrap
+interval~\cite{efron1993} (1{,}000 test-set resamples) and treat differences
+inside it as ties. Every number in this report comes from one run of the
+reproducibility notebook described at the end of the paper; its validation
+and test macro-F1 differ
+from the submitted U10 form by at most \repGap{} (Section~\ref{sec:recon}).
+
+% ===========================================================================
+\section{Results}
+\subsection{All methods}\label{sec:allres}
+Table~\ref{tab:all} is the \texttt{all\_methods} table and Fig.~\ref{fig:valtest}
+plots validation against test macro-F1. The two agree within \valTestGap{} for every
+method, so the validation set ranked the models reliably.
+
+\begin{table*}[t]
+\centering
+\caption{All methods on the clean data: same split, same metric. Each row is
+the setting selected on validation; the test set was used once per row.
+All values are from the same run of the reproducibility notebook;
+MentalBERT's from its saved fine-tuning result.}
+\label{tab:all}
+\small
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{llccccc}
+\toprule
+Method & Selected setting & Val macro-F1 & Test macro-F1 [95\% CI] & Test acc. &
+ROC-AUC & Suicidal recall \\
+\midrule
+kNN + PCA & PCA 64, $k=15$, distance & \knnVal & \knnTest\ \knnCI & \knnAcc & \knnAuc & \knnSui \\
+Decision tree & depth 20, unweighted & \dtVal & \dtTest\ \dtCI & \dtAcc & \dtAuc & \dtSui \\
+Random forest & min.\ leaf 3, balanced & \rfVal & \rfTest\ \rfCI & \rfAcc & \rfAuc & \rfSui \\
+Hist.\ gradient boosting & lr 0.05, unweighted & \gbVal & \gbTest\ \gbCI & \gbAcc & \gbAuc & \gbSui \\
+Logistic regression & 100k 1--2-gram, $C=\lrSelC$ & \lrVal & \lrTest\ \lrCI & \lrAcc & \lrAuc & \lrSui \\
+Linear SVM & 100k 1--2-gram, $C=0.3$, bal. & \svmVal & \textbf{\svmTest}\ \svmCI & \svmAcc & \svmAuc & \svmSui \\
+MLP & $[128,64]$, lr $3{\cdot}10^{-4}$ & \mlpVal & \mlpTest\ \mlpCI & \mlpAcc & \mlpAuc & \mlpSui \\
+\midrule
+MiniLM embed.\ + LR & 384-d, $C=10$ & \embVal & -- & -- & -- & -- \\
+Fine-tuned MentalBERT & unweighted, epoch 2 & \textbf{\mbVal} & \textbf{\mbTest} & -- & -- & \mbRecSui \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/val_test.pdf}
+\caption{Validation and test macro-F1 of the selected setting of each method
+(reproducibility notebook). The dotted line is uniform guessing.}
+\label{fig:valtest}
+\end{figure}
+
+Fine-tuned MentalBERT is the best model by a wide margin: test macro-F1
+\mbTest{} against \svmTest{} for the best classical model, a gap of \mbSvmGap.
+The upper end of the SVM's bootstrap interval is \svmHi, far below the
+transformer, so the ranking does not depend on the test sample. The
+progress report fixed four success criteria for the deep method before it was
+run: validation and test macro-F1 above 0.71, Personality-disorder recall above
+0.50 and Suicidal recall not below 0.68. MentalBERT meets all four
+(\mbVal, \mbTest, \mbRecPD{} and \mbRecSui). Its training cost is the price:
+1{,}278\,s on a GPU against about one second on a CPU for the SVM.
+
+Among classical models the linear SVM on 100k uni- and bigrams is selected
+(validation \svmVal), followed by logistic regression on the same features.
+Gradient boosting (\gbTest) and the MLP (\mlpTest) are tied within their
+intervals; both are limited to 1{,}000 unigrams. Two results of the progress
+report change under the new protocol. kNN rises from 0.116 to \knnTest{} once
+PCA and $k$ are selected on validation, and the random forest from 0.531 to
+\rfTest{} once balanced class weights and a minimum leaf size are selected;
+both low values came from untuned settings, not from the models.
+
+The frozen sentence embeddings reached 0.690 validation macro-F1 in U9
+(\embVal{} in the final run),
+0.020 below a TF-IDF baseline trained with the same classifier (0.710), with
+Personality disorder (F1 0.503) and Stress (0.514) as their weakest classes.
+Because they lost on validation, they were not carried to the test set. The
+same ordering, TF-IDF above embeddings, also held on the course's news dataset
+(0.945 vs.\ 0.916). The contrast with MentalBERT suggests that the gain comes
+from fine-tuning and in-domain pretraining, not from using a transformer as
+such.
+
+\subsection{Effect of the feature limit}\label{sec:fl}
+The progress report compared feature sizes on the test set. Here the
+vocabulary is part of the validation search of the two linear models
+(Table~\ref{tab:fl}). Both prefer the larger vocabulary, and the SVM rises from \svmFLa{} to \svmFLb{} validation
+macro-F1, a larger step than any change of model family among the strongest
+classical models on 1{,}000 unigrams (gradient boosting \gbVal, MLP
+\mlpVal, logistic regression \lrFLa). The balanced weights help only with the large
+vocabulary: on 1{,}000 unigrams the unweighted SVM was better.
+
+\begin{table}[t]
+\centering
+\caption{Vocabulary choice for the linear models: best validation macro-F1
+over the rest of the grid. Only the selected setting was evaluated on test.}
+\label{tab:fl}
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lcc}
+\toprule
+TF-IDF features & Logistic reg. & Linear SVM \\
+\midrule
+1{,}000 unigrams & \lrFLa{} (\lrFLaset) & \svmFLa{} (\svmFLaset) \\
+100k 1--2-grams & \textbf{\lrFLb} (\lrFLbset) & \textbf{\svmFLb} (\svmFLbset) \\
+\midrule
+Test (selected) & \lrTest & \svmTest \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{MLP search}
+Table~\ref{tab:mlp} shows the six MLP settings in the U8 run and in the final
+run with the U10 code on the same split. All unweighted settings lie within 0.011 (U8) and 0.004 (final run) of each
+other in both runs, so the selected setting changed between runs (dropout 0.3
+in U8, learning rate $3\cdot10^{-4}$ in U10) without a meaningful change in
+score. Class weighting lowered validation macro-F1 by 0.04--0.05 in both runs;
+in U8 it raised Personality-disorder recall from 0.444 to 0.622.
+
+\begin{table}[t]
+\centering
+\caption{MLP settings: validation macro-F1 in U8 and in the final run (bold:
+selected in that run).}
+\label{tab:mlp}
+\small
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{lccccc}
+\toprule
+Hidden & Dropout & lr & Class w. & U8 & Final \\
+\midrule
+$[128,64]$ & 0.0 & $10^{-3}$ & no & 0.701 & \mlpGa \\
+$[128,64]$ & 0.3 & $10^{-3}$ & no & \textbf{0.712} & \mlpGb \\
+$[256,128]$ & 0.3 & $10^{-3}$ & no & 0.712 & \mlpGc \\
+$[128,64]$ & 0.0 & $3{\cdot}10^{-4}$ & no & 0.707 & \mlpGd \\
+$[128,64]$ & 0.0 & $10^{-3}$ & yes & 0.655 & \mlpGe \\
+$[128,64]$ & 0.3 & $10^{-3}$ & yes & 0.664 & \mlpGf \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Unsupervised structure}
+To test whether the labels form natural groups, the validation statements
+were projected to 50 dimensions (truncated SVD of the 1{,}000-unigram TF-IDF)
+and clustered. The silhouette score peaks at $k=3$, not 7. With $k=7$,
+$k$-means agrees only weakly with the labels (ARI 0.193, NMI 0.248; Ward
+clustering ARI 0.196), against ARI 0.38 for the same procedure on the
+Fashion-MNIST course data. Anxiety, Bipolar, Stress and Personality disorder
+are the majority of no cluster: without supervision the clusters follow only
+the three large classes.
+
+% ===========================================================================
+\section{Error Analysis}
+\subsection{Per-class behaviour}
+Fig.~\ref{fig:perclass} shows test recall per class for every method. All
+methods share the same order of difficulty: Normal is easiest and
+Personality disorder hardest. The linear SVM recovers Personality disorder in
+\svmRecPD{} of cases and Stress in \svmRecStr; the unweighted gradient
+boosting and MLP stay below 0.40 and 0.58 on these two classes. MentalBERT
+raises recall on every class, most on Stress (\svmRecStr{} to \mbRecStr) and
+Personality disorder (\svmRecPD{} to \mbRecPD). Depression is its weakest large
+class (\mbRecDep).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/perclass_recall.pdf}
+\caption{Test recall per class (Nor = Normal, Dep = Depression, Sui =
+Suicidal, Anx = Anxiety, Bip = Bipolar, Str = Stress, PD = Personality
+disorder). MentalBERT values from the U10 form.}
+\label{fig:perclass}
+\end{figure}
+
+\subsection{Confusions}
+Fig.~\ref{fig:conf} is the row-normalised test confusion matrix of the linear
+SVM. The dominant error is the Depression--Suicidal pair: \confDepSui{} of the
+Depression statements are predicted as Suicidal and \confSuiDep{} of the
+Suicidal statements as Depression. The same pair was the most frequent
+confusion of the embedding model (340 Suicidal validation statements predicted
+as Depression). The two classes share most of their vocabulary; separating
+them needs context (intent, tense, negation) that bag-of-words features
+discard. MentalBERT, which reads the context, raises recall on both
+(Depression \svmRecDep{} to \mbRecDep, Suicidal \svmRecSui{} to \mbRecSui)
+but keeps this pair as its weakest large-class boundary. Personality disorder is mostly confused with
+Depression (\confPDDep) and Stress (\confPDStr), and Stress with Anxiety
+(\confStrAnx) and Depression (\confStrDep).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.92\columnwidth]{figures/confusion_svm.pdf}
+\caption{Row-normalised test confusion matrix of the linear SVM.}
+\label{fig:conf}
+\end{figure}
+
+\subsection{Class weighting}
+Class weights move errors from the small classes to the large ones, and the
+validation search decides whether that pays off in macro-F1. It did for the
+random forest (\rfUnwVal{} to \rfVal{} validation macro-F1) and for
+the SVM on the large vocabulary, but not for gradient boosting or the MLP;
+for MentalBERT the two variants were nearly tied (0.813 vs.\ 0.811). When missing a minority case costs more than macro-F1 reflects,
+the weighted variants are the better operating point: in U8 the weighted MLP
+raised Personality-disorder recall from 0.444 to 0.622 at a cost of 0.048
+macro-F1.
+
+\subsection{Effect of duplicates}\label{sec:leak}
+Leakage inflated every model, not only those that memorise single texts. With
+identical settings and a validation split drawn from the raw file, the
+1--2-gram TF-IDF baseline drops from \leakRaw{} (0.752 in the U9 run) to
+\leakClean{} after cleaning, and in U9 the embedding model dropped from 0.706 to 0.690; gradient boosting falls from 0.730--0.733
+(U5--U6) to \gbTest. The progress report attributed the drop of the random
+forest (0.626 to 0.531) to leakage as well, but that run kept the old, untuned
+settings; tuned on the clean validation set the forest reaches \rfTest. The
+remaining differences mix leakage removal with a different test sample, which
+we did not separate.
+
+% ===========================================================================
+\section{Reconciliation with the Weekly Forms}\label{sec:recon}
+Table~\ref{tab:recon} lists the values reported earlier next to the final
+ones. Most differences are different quantities rather than changes:
+validation versus test, raw versus cleaned data, or settings re-selected on
+the clean validation set.
+
+\begin{table*}[t]
+\centering
+\caption{Earlier values (weekly forms U2--U9 and the progress report) versus
+the final test macro-F1 of this report.}
+\label{tab:recon}
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{llccl}
+\toprule
+Method & Weekly form & Progress report & Final & Reason for the difference \\
+\midrule
+kNN & 0.506 (U2, PCA 32, $k$=131) & 0.116 & \knnTest & U2: 70/30 split; progress report: $k=5$, no PCA \\
+Decision tree & 0.542 (U4, test) & 0.510 & \dtTest & raw $\to$ clean data; re-tuned \\
+Random forest & 0.617 (U5), 0.626 (U6) & 0.531 & \rfTest & re-tuned: balanced weights, min.\ leaf 3 \\
+Gradient boosting & 0.733 (U5), 0.730 (U6) & 0.699 & \gbTest & leakage removed; re-tuned \\
+Logistic regression & 0.686 (U3, test) & 0.684 & \lrTest & 100k 1--2-gram features chosen on val. \\
+Linear SVM & 0.672 (U6, val) & 0.662 & \svmTest & 100k 1--2-gram features, balanced weights chosen on val. \\
+MLP & 0.700 (U7, test), 0.712 (U8, val) & 0.700 & \mlpTest & U10 re-run of the U8 grid (validation 0.710) \\
+Embedding + LR & 0.690 (U9, val) & -- & -- & lost to TF-IDF on validation; not tested \\
+MentalBERT & -- & -- & \mbTest & new in U10 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+The final numbers come from one run of the reproducibility notebook on
+Kaggle with the U10 code. They differ from the submitted U10 form by at most
+\repGap{} macro-F1; the largest change is that logistic regression selects
+$C=\lrSelC$ instead of $C=10$, because its L-BFGS solver stops at slightly
+different points on the two machines and $C=10$ and $C=30$ scored almost the
+same in U10 (0.7097 vs.\ 0.7095). Two further values need a note. The selected MLP differs between U8 (dropout 0.3,
+validation 0.7124) and U10 (learning rate $3\cdot10^{-4}$, validation 0.7102):
+the U10 notebook re-ran the U8 grid with deterministic algorithms, and the
+unweighted settings are within 0.011 of each other in both runs
+(Table~\ref{tab:mlp}). The U8 baseline (validation 0.701) also differs
+slightly from the progress report (0.697), which we attribute to run-to-run
+variation of training. In both the U10 run and the final run the test set was opened only for the
+setting selected on validation.
+The U9 TF-IDF baseline (validation 0.7101) and the U10 logistic regression
+on the same features (0.7097) differ by 0.0004, within the numerical noise of
+the solver.
+
+% ===========================================================================
+\section{Limitations and Future Work}
+\emph{Labels.} Labels reflect the communities the statements came from, not
+clinical assessment~\cite{chancellor2020}; the models learn that annotation.
+\emph{Single split and seed.} Bootstrap intervals cover test-sample noise but
+not training randomness, and MentalBERT was fine-tuned once.
+\emph{Truncation.} MentalBERT reads at most 256 tokens and the embedding
+model 128, so the end of the 12\% (29\%) longest statements is never seen.
+\emph{Cost.} MentalBERT needs a GPU and about 1{,}000 times the training time
+of the SVM.
+\emph{Embeddings.} The sentence encoder is multilingual and general-purpose,
+was not fine-tuned, and its classifier used $C=10$ without a search.
+\emph{Source confound.} Each label comes from one to five sources, and all
+Personality-disorder statements come from Reddit Mental Health Data
+(Table~\ref{tab:sources}), so a model can partly learn the style of a source
+instead of the condition.
+\emph{Generalisation.} We evaluate on one dataset; cross-dataset tests show
+large drops in this domain~\cite{harrigian2020}.
+\emph{Use.} The system is a research prototype and must not be used for
+diagnosis.
+Future work: fine-tune with several seeds; chunk long statements instead of
+truncating them; try focal loss~\cite{lin2017} or per-class thresholds to
+reach a fixed Suicidal recall; test on an external mental-health corpus.
+
+% ===========================================================================
+\section{Use of AI Tools}
+I used Claude (Anthropic) to write parts of the weekly notebooks (the TODO
+functions and the Part B cells of U9 and U10), the analysis scripts of this
+report and a first draft of its \LaTeX{} text. I ran all code myself and
+checked every number in the tables against the notebook outputs and the
+weekly \texttt{part\_b\_form.json} files; the reproducibility notebook matches the
+submitted U10 values within \repGap. I verified that each reference exists
+and supports the statement it is cited for. I rejected or corrected several
+AI outputs: the MentalBERT reference in my progress report pointed to a
+different paper and was replaced; an AI-written re-implementation of the
+fine-tuning code was replaced by the Kaggle notebook I actually ran; a draft
+claim that the random forest's drop was caused by leakage was withdrawn after
+re-tuning showed otherwise (Section~\ref{sec:leak}); and numbers typed into the
+draft by hand were replaced by values generated by the notebook.
+\TBD{check this list; add or remove items so that it is true for you.} The
+cleaning rules, the protocol and the interpretation of the results are my own
+decisions.
+
+\section*{Reproducibility}
+Code: \TBD{repository link}. The notebook
+\texttt{241401006\_final\_report.ipynb} reproduces the report from
+\texttt{Combined Data.csv}: cleaning, the leakage measurement, the split
+(seed 470), the validation search of every classical method and the MLP,
+the sentence-embedding baseline, the unsupervised analysis, the bootstrap
+intervals, all figures and the \texttt{numbers.tex} file read by this
+document; \texttt{source\_blocks.py} produces Table~\ref{tab:sources}.
+MentalBERT was fine-tuned on a GPU; the notebook contains the
+fine-tuning code and by default reads its saved result
+(\texttt{deep\_result.json}). A final cell compares every value with the
+submitted U10 form.
+
+% ===========================================================================
+
+\begin{thebibliography}{99}
+
+\bibitem{sarkar2023}
+S.~Sarkar, ``Sentiment analysis for mental health,'' Kaggle dataset, 2023,
+licence: ODbL v1.0 (database), DbCL v1.0 (contents). [Online]. Available:
+\url{https://www.kaggle.com/datasets/suchintikasarkar/sentiment-analysis-for-mental-health}
+
+\bibitem{guntuku2017}
+S.~C. Guntuku, D.~B. Yaden, M.~L. Kern, L.~H. Ungar, and J.~C. Eichstaedt,
+``Detecting depression and mental illness on social media: An integrative
+review,'' \emph{Current Opinion in Behavioral Sciences}, vol.~18, pp.~43--49,
+2017.
+
+\bibitem{chancellor2020}
+S.~Chancellor and M.~De~Choudhury, ``Methods in predictive techniques for mental
+health status on social media: A critical review,'' \emph{npj Digital
+Medicine}, vol.~3, no.~43, 2020.
+
+\bibitem{coppersmith2015}
+G.~Coppersmith, M.~Dredze, C.~Harman, K.~Hollingshead, and M.~Mitchell,
+``CLPsych 2015 shared task: Depression and PTSD on Twitter,'' in \emph{Proc.\
+2nd Workshop on Computational Linguistics and Clinical Psychology}, 2015,
+pp.~31--39.
+
+\bibitem{harrigian2020}
+K.~Harrigian, C.~Aguirre, and M.~Dredze, ``Do models of mental health based on
+social media data generalize?'' in \emph{Findings of EMNLP}, 2020,
+pp.~3774--3788.
+
+\bibitem{salton1988}
+G.~Salton and C.~Buckley, ``Term-weighting approaches in automatic text
+retrieval,'' \emph{Information Processing \& Management}, vol.~24, no.~5,
+pp.~513--523, 1988.
+
+\bibitem{cortes1995}
+C.~Cortes and V.~Vapnik, ``Support-vector networks,'' \emph{Machine Learning},
+vol.~20, no.~3, pp.~273--297, 1995.
+
+\bibitem{rennie2003}
+J.~D.~M. Rennie, L.~Shih, J.~Teevan, and D.~R. Karger, ``Tackling the poor
+assumptions of naive Bayes text classifiers,'' in \emph{Proc.\ ICML}, 2003,
+pp.~616--623.
+
+\bibitem{breiman2001}
+L.~Breiman, ``Random forests,'' \emph{Machine Learning}, vol.~45, no.~1,
+pp.~5--32, 2001.
+
+\bibitem{friedman2001}
+J.~H. Friedman, ``Greedy function approximation: A gradient boosting machine,''
+\emph{Annals of Statistics}, vol.~29, no.~5, pp.~1189--1232, 2001.
+
+\bibitem{ke2017}
+G.~Ke \emph{et al.}, ``LightGBM: A highly efficient gradient boosting decision
+tree,'' in \emph{Advances in Neural Information Processing Systems}, vol.~30,
+2017.
+
+\bibitem{pedregosa2011}
+F.~Pedregosa \emph{et al.}, ``Scikit-learn: Machine learning in Python,''
+\emph{Journal of Machine Learning Research}, vol.~12, pp.~2825--2830, 2011.
+
+\bibitem{paszke2019}
+A.~Paszke \emph{et al.}, ``PyTorch: An imperative style, high-performance deep
+learning library,'' in \emph{Advances in Neural Information Processing
+Systems}, vol.~32, 2019.
+
+\bibitem{srivastava2014}
+N.~Srivastava, G.~Hinton, A.~Krizhevsky, I.~Sutskever, and R.~Salakhutdinov,
+``Dropout: A simple way to prevent neural networks from overfitting,''
+\emph{Journal of Machine Learning Research}, vol.~15, pp.~1929--1958, 2014.
+
+\bibitem{kingma2015}
+D.~P. Kingma and J.~Ba, ``Adam: A method for stochastic optimization,'' in
+\emph{Proc.\ ICLR}, 2015.
+
+\bibitem{devlin2019}
+J.~Devlin, M.-W. Chang, K.~Lee, and K.~Toutanova, ``BERT: Pre-training of deep
+bidirectional transformers for language understanding,'' in \emph{Proc.\
+NAACL-HLT}, 2019, pp.~4171--4186.
+
+\bibitem{reimers2019}
+N.~Reimers and I.~Gurevych, ``Sentence-BERT: Sentence embeddings using Siamese
+BERT-networks,'' in \emph{Proc.\ EMNLP-IJCNLP}, 2019, pp.~3982--3992.
+
+\bibitem{reimers2020}
+N.~Reimers and I.~Gurevych, ``Making monolingual sentence embeddings
+multilingual using knowledge distillation,'' in \emph{Proc.\ EMNLP}, 2020,
+pp.~4512--4525.
+
+\bibitem{wang2020}
+W.~Wang, F.~Wei, L.~Dong, H.~Bao, N.~Yang, and M.~Zhou, ``MiniLM: Deep
+self-attention distillation for task-agnostic compression of pre-trained
+transformers,'' in \emph{Advances in Neural Information Processing Systems},
+vol.~33, 2020.
+
+\bibitem{sanh2019}
+V.~Sanh, L.~Debut, J.~Chaumond, and T.~Wolf, ``DistilBERT, a distilled version
+of BERT: Smaller, faster, cheaper and lighter,'' arXiv:1910.01108, 2019.
+
+\bibitem{ji2022}
+S.~Ji, T.~Zhang, L.~Ansari, J.~Fu, P.~Tiwari, and E.~Cambria, ``MentalBERT:
+Publicly available pretrained language models for mental healthcare,'' in
+\emph{Proc.\ LREC}, 2022, pp.~7184--7190.
+
+\bibitem{kaufman2012}
+S.~Kaufman, S.~Rosset, C.~Perlich, and O.~Stitelman, ``Leakage in data mining:
+Formulation, detection, and avoidance,'' \emph{ACM Transactions on Knowledge
+Discovery from Data}, vol.~6, no.~4, pp.~1--21, 2012.
+
+\bibitem{efron1993}
+B.~Efron and R.~J. Tibshirani, \emph{An Introduction to the Bootstrap}.
+New York, NY, USA: Chapman \& Hall, 1993.
+
+\bibitem{lin2017}
+T.-Y. Lin, P.~Goyal, R.~Girshick, K.~He, and P.~Doll\'ar, ``Focal loss for dense
+object detection,'' in \emph{Proc.\ ICCV}, 2017, pp.~2980--2988.
+
+\end{thebibliography}
+
+\end{document}

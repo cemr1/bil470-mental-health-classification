@@ -1,0 +1,55 @@
+{
+  "architecture": "mental-bert-base-uncased ince ayarı (Transformer kodlayıcı + 7 sınıflı doğrusal başlık)",
+  "hyperparameters": "max_len=256, batch=32, AdamW lr=2e-5, weight_decay=0.01, %6 ısınma + doğrusal azalma, fp16, en çok 4 epoch, doğrulama makro-F1'ine göre erken durdurma; class_weight doğrulamada seçildi: False",
+  "model_name": "mental/mental-bert-base-uncased",
+  "device": "cuda",
+  "quick_mode": false,
+  "selected": "{'class_weight': False, 'lr': 2e-05, 'epochs': 2}",
+  "val_macro_f1": 0.813,
+  "test_macro_f1": 0.8148,
+  "time_s": 1278.0,
+  "per_class_test_recall": {
+    "Anxiety": 0.873,
+    "Bipolar": 0.852,
+    "Depression": 0.75,
+    "Normal": 0.962,
+    "Personality disorder": 0.648,
+    "Stress": 0.832,
+    "Suicidal": 0.796
+  },
+  "grid": [
+    {
+      "class_weight": false,
+      "lr": 2e-05,
+      "max_len": 256,
+      "best_epoch": 2,
+      "val_history": [
+        0.7891,
+        0.813,
+        0.8063
+      ],
+      "val_macro_f1": 0.813,
+      "time_s": 1278.0
+    },
+    {
+      "class_weight": true,
+      "lr": 2e-05,
+      "max_len": 256,
+      "best_epoch": 4,
+      "val_history": [
+        0.7666,
+        0.7886,
+        0.8048,
+        0.8111
+      ],
+      "val_macro_f1": 0.8111,
+      "time_s": 1703.0
+    }
+  ],
+  "success_criteria": {
+    "val > 0.71": true,
+    "test > 0.71": true,
+    "Personality disorder recall > 0.50": true,
+    "Suicidal recall >= 0.68": true
+  }
+}
